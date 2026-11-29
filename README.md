@@ -78,6 +78,7 @@ Every flag can also be set as `PUFFER_<FLAG>` (e.g. `PUFFER_UDP_PORT=50010`).
 | `--snapshot-interval` | 250ms | server snapshot period |
 | `--pc-stats-every` | 4 | include pion `GetStats()` every N snapshots |
 | `--owd-interval` / `--owd-size` | 20ms / 13 | one-way-delay beacon period and size (bytes) |
+| `--owd-up-interval` | 20ms | period of the one-way-delay beacons the browser sends to the server (at least 21 bytes each); `0` = none, uplink delay then comes only from the 250 ms pings |
 | `--log-dir` | `logs` | |
 | `--client-timeout` | 10s | close a session when nothing at all has arrived from its client for this long (see [Client disconnects](#client-disconnects)); 0 = Pion's defaults, about 30 s |
 | `--padding-bytes` | 1024 | size of one simulcast padding packet (1..1024). Up to 255 it is an RTP padding-only packet; above that, each whole 256 bytes is zero filler in the RFC 8285 header-extension block and the rest RTP padding. Fewer, larger packets for the same padding rate |
@@ -300,7 +301,7 @@ received), not when the line was written.
 | `cc.jsonl` | `config`, `stream`, `sent`, `feedback`, `target` | the congestion controller's inputs and outputs, see below |
 | `encoder.jsonl` | `reconfig`, `frame`, `skipped` | `frame`: `n`, `bytes`, `key`, `forced` (IDR because of PLI/FIR), `encMs`, `writeMs` (WriteSample incl. packetisation), `cfgBps` (encoder target), `ccTarget` (GCC target at that moment), `durMs`, `rtpTs` (the RTP timestamp pion's packetizer gave the frame: joins it to `sent.ts` in `cc.jsonl` and to `frame.rtpTimestamp` in `client.jsonl`). `reconfig`: `ccTarget`, `videoTarget`, `applied`, `previous`. Simulcast sessions: `frame` adds `layer`, `pts`, `hubMs` (`encMs` is 0, `cfgBps` is the layer's nominal bitrate); `reconfig` has `layer` and is written at every switch. |
 | `snapshots.jsonl` | `snapshot` | every `--snapshot-interval`: `cc` (target + GCC internals: loss/delay targets, delay measurement/estimate/threshold, usage, state), `encoder` (windowed output bitrate/fps, encode-time stats, keyframes, cumulative counts), `rtcp` counters per sender with the last RR, `rtp` (pion outbound and remote-inbound stats, RTT), `resends`, `owd` counters, `client` upload counters, `media` position, selected candidate pair, DTLS state; every `--pc-stats-every`th one also has `pcStats` = pion `GetStats()`. Simulcast sessions add `simulcast` (layer, pending, budget, padding, total send, switches, keyframe waits, frames per layer) and `media` is the hub's per-layer status |
-| `owd.jsonl` | `start`, `ping` | server view of the OWD channel: each ping's client send time `t1` and server `t2`/`t3` |
+| `owd.jsonl` | `start`, `ping`, `beacon` | server view of the OWD channel: each ping's client send time `t1` and server `t2`/`t3`; each browser beacon (`--owd-up-interval`): `seq`, `tSend` (browser clock), `tRecv` (server clock), `offsetMs` (the browser's clock offset when it sent it), `owdMs` = `tRecv − (tSend + offsetMs)` (client→server; both `null` before the browser's first clock sync), `size` |
 | `client.jsonl` | `clientInfo`, `hello`, `stats`, `statsFull`, `event`, `frame`, `owdBeacon`, `owdPing`, `owdSync`, `qoe`, `bye` | everything the browser recorded. `t` = server receive time, `tClient` = browser `Date.now()` and `perf` = browser `performance.now()` when recorded. `seq` = the browser's record number (1, 2, ...): the browser re-sends a batch it got no answer for within 15 s and the server stores each `seq` once, so a gap in `seq` means records that never arrived. |
 
 ### `cc.jsonl`: replaying the congestion controller
@@ -412,7 +413,14 @@ takes the lowest-RTT ping of the last 10 s as its clock-offset reference
 (error ≤ RTT/2), so a path asymmetry shifts both directions by a constant while
 delay *changes* (queueing) are measured correctly. Beacons are stamped before
 they are queued, and the server skips a tick rather than queue beacons behind
-each other. All raw timestamps are logged, so the delays can be recomputed
+each other. The browser sends beacons of its own every `--owd-up-interval`
+(20 ms by default) under the same rule; the server computes client→server
+delay for each from the clock offset it carries and logs it itself, so that
+series does not depend on the browser's HTTP upload. The snapshot's `owd`
+section counts them (`upBeaconsReceived`, `upBeaconsLost`,
+`upBeaconsReordered`, `upLastMs`). A background tab's timers are throttled to
+about one per second, so uplink beacons (and pings) thin out while the page is
+hidden. All raw timestamps are logged, so the delays can be recomputed
 offline with any offset model. The CC trace is a third delay source: `sent`
 times joined with TWCC receive times give per-RTP-packet delay variation.
 

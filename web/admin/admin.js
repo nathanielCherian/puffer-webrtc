@@ -242,7 +242,9 @@ function renderOverview(root, S) {
     tile('NACKs', d(rt.counts).nack || 0, '', `${rt.nackedSeqs || 0} seqs · ${rt.retransmits || 0} resent`, d(rt.counts).nack ? 'warn' : ''),
     tile('PLI / FIR', `${d(rt.counts).pli || 0} / ${d(rt.counts).fir || 0}`, '', `${enc.keyframes || 0} keyframes, ${enc.keyframesForced || 0} forced`, d(rt.counts).pli || d(rt.counts).fir ? 'warn' : ''),
     tile('OWD down', d(owd.beacons).median, 'ms', owd.beacons ? `p95 ${fmtNum(owd.beacons.p95)} · max ${fmtNum(owd.beacons.max)}` : 'no beacons'),
-    tile('OWD up', d(owd.pingUp).median, 'ms', owd.pingUp ? `p95 ${fmtNum(owd.pingUp.p95)} · ${owd.pingUp.n} pings` : ''),
+    owd.beaconsUp
+      ? tile('OWD up', owd.beaconsUp.median, 'ms', `p95 ${fmtNum(owd.beaconsUp.p95)} · max ${fmtNum(owd.beaconsUp.max)}`)
+      : tile('OWD up', d(owd.pingUp).median, 'ms', owd.pingUp ? `p95 ${fmtNum(owd.pingUp.p95)} · ${owd.pingUp.n} pings` : ''),
     tile('RTT (RR)', d(d(rt.rr).video).rttMs && rt.rr.video.rttMs.median, 'ms', d(d(rt.rr).video).rttMs ? `p95 ${fmtNum(rt.rr.video.rttMs.p95)}` : 'no receiver reports'),
     tile('Startup', q.startupMs, 'ms', q.firstFrameMs ? `first frame ${fmtNum(q.firstFrameMs)} ms, connect ${fmtNum(q.connectMs)} ms` : ''),
     tile('Jitter buffer', qv.jitterBufferDelayMeanMs, 'ms', 'mean per emitted frame'),
@@ -288,7 +290,7 @@ function renderOverview(root, S) {
       ['media', media.path && `${media.path}: ${media.width}×${media.height} @ ${media.fps} fps, ${media.durationSec} s, ${media.videoCodec}/${media.audioCodec || 'no audio'}`],
       ['GCC limits', cfg.StartBitrate && `start ${fmtNum(cfg.StartBitrate / 1000)} · min ${fmtNum(cfg.MinBitrate / 1000)} · max ${fmtNum(cfg.MaxBitrate / 1000)} kbps, headroom ${cfg.Headroom}`],
       ['encoder', cfg.X264Preset && `x264 ${cfg.X264Preset}, threads ${cfg.X264Threads || 'auto'}, keyint ${cfg.KeyIntSec || 'PLI only'}, audio ${fmtNum((cfg.AudioBitrate || 0) / 1000)} kbps`],
-      ['intervals', cfg.SnapshotInterval && `snapshot ${cfg.SnapshotInterval / 1e6} ms, pc stats every ${cfg.PCStatsEvery}, OWD ${cfg.OWDInterval / 1e6} ms × ${cfg.OWDSize} B`],
+      ['intervals', cfg.SnapshotInterval && `snapshot ${cfg.SnapshotInterval / 1e6} ms, pc stats every ${cfg.PCStatsEvery}, OWD ${cfg.OWDInterval / 1e6} ms × ${cfg.OWDSize} B${cfg.OWDUpInterval ? `, uplink ${cfg.OWDUpInterval / 1e6} ms` : ''}`],
       ['public IP / UDP', host.udpPort && `${host.publicIP || 'interface IPs'} : ${host.udpPort}`],
     ])),
     h('div', { class: 'panel' }, h('h3', {}, 'Files'), h('table', { class: 'grid' }, h('thead', {}, h('tr', {}, h('th', {}, 'file'), h('th', {}, 'lines'), h('th', {}, 'size'), h('th', {}, 'kinds'))),
@@ -403,8 +405,8 @@ const CHARTS = [
     ['simBudgetKbps', 'video budget (simulcast)', { step: true }], ['padKbps', 'padding (simulcast)'], ['probeKbps', 'probe packets on the wire (simulcast)', { off: true }], ['sendTotalKbps', 'total send: video + audio + padding (simulcast)'],
     ['recvKbps', 'received by browser'], ['availInKbps', 'available incoming (browser)', { off: true }], ['lossTargetKbps', 'GCC loss target', { off: true }], ['delayTargetKbps', 'GCC delay target', { off: true }]] },
   { title: 'Network delay', unit: 'ms', series: [
-    ['owdDownMs', 'OWD down (beacons, mean)'], ['owdUpMs', 'OWD up (pings)'], ['twccDelayMsMean', 'TWCC queueing delay (mean)'], ['rrRttVideoMs', 'RTT from RR (video)'],
-    ['rttClientMs', 'RTT (browser candidate pair)', { off: true }], ['owdDownMaxMs', 'OWD down (max)', { off: true }], ['twccDelayMsMax', 'TWCC queueing delay (max)', { off: true }], ['owdRttMs', 'OWD ping RTT', { off: true }]] },
+    ['owdDownMs', 'OWD down (beacons, mean)'], ['owdUpBeaconMs', 'OWD up (beacons, mean)'], ['owdUpMs', 'OWD up (pings)'], ['twccDelayMsMean', 'TWCC queueing delay (mean)'], ['rrRttVideoMs', 'RTT from RR (video)'],
+    ['rttClientMs', 'RTT (browser candidate pair)', { off: true }], ['owdDownMaxMs', 'OWD down (max)', { off: true }], ['owdUpBeaconMaxMs', 'OWD up (beacons, max)', { off: true }], ['twccDelayMsMax', 'TWCC queueing delay (max)', { off: true }], ['owdRttMs', 'OWD ping RTT', { off: true }]] },
   { title: 'GCC delay detector', unit: 'ms', series: [['gccDelayEstimateMs', 'delay estimate'], ['gccDelayMeasurementMs', 'delay measurement', { off: true }], ['gccDelayThresholdMs', 'adaptive threshold']] },
   { title: 'Pacer queue', unit: 'ms', series: [['pacerQueueMsMean', 'mean'], ['pacerQueueMsMax', 'max']] },
   { title: 'Playout pipeline (browser)', unit: 'ms per frame', series: [
@@ -723,7 +725,7 @@ const QOE_CATS = [
   { id: 'layer', lane: 'layer', name: 'simulcast layer switch / pending', slot: 9, kinds: { server: ['layer', 'layerPending'], encoder: ['layer'] } },
 ];
 const QOE_BITRATE = { title: 'Bitrate', unit: 'kbps', series: [['ccTargetKbps', 'CC target (GCC)', { step: true }], ['encOutKbps', 'server encoded rate (encoder output)'], ['recvKbps', 'received by browser'], ['sendKbps', 'sent on the wire', { off: true }], ['encCfgKbps', 'encoder configured / simulcast layer', { off: true }], ['padKbps', 'padding (simulcast)', { off: true }], ['sendTotalKbps', 'total send incl. padding (simulcast)', { off: true }]] };
-const QOE_OWD = { title: 'One-way delay', unit: 'ms', series: [['owdDownMs', 'server → browser (beacons, bucket mean)'], ['owdUpMs', 'browser → server (pings)'], ['owdDownMaxMs', 'server → browser (bucket max)', { off: true }], ['twccDelayMsMean', 'TWCC queueing delay (relative)', { off: true }]] };
+const QOE_OWD = { title: 'One-way delay', unit: 'ms', series: [['owdDownMs', 'server → browser (beacons, bucket mean)'], ['owdUpBeaconMs', 'browser → server (beacons, bucket mean)'], ['owdUpMs', 'browser → server (pings)'], ['owdDownMaxMs', 'server → browser (bucket max)', { off: true }], ['owdUpBeaconMaxMs', 'browser → server (bucket max)', { off: true }], ['twccDelayMsMean', 'TWCC queueing delay (relative)', { off: true }]] };
 const QOE_LATENCY = { title: 'Glass-to-glass latency', unit: 'ms per frame', optional: true, series: [['frE2eMs', 'encode start → display (bucket median)'], ['frE2eMaxMs', 'encode start → display (bucket max)', { off: true }], ['frJitterBufferMs', 'of which jitter buffer'], ['frNetworkMs', 'of which network'], ['frPacerSpanMs', 'of which pacer span', { off: true }]] };
 
 // Every event of the session mapped to a category: explicit markers by

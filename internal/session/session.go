@@ -51,7 +51,8 @@ type Config struct {
 	SnapshotInterval                     time.Duration
 	PCStatsEvery                         int // include pc.GetStats() every N snapshots (0 = never)
 	OWDInterval                          time.Duration
-	OWDSize                              int // beacon bytes (13..1100)
+	OWDSize                              int           // beacon bytes (13..1100)
+	OWDUpInterval                        time.Duration // browser->server beacons; 0 = none
 	LogDir                               string
 	ConnectTimeout                       time.Duration
 	ClientTimeout                        time.Duration // close when the client has been silent this long (0 = Pion's ICE defaults)
@@ -239,7 +240,7 @@ func (m *Manager) HandleOffer(ctx context.Context, req OfferRequest, remoteAddr 
 			"cc.jsonl":        "congestion controller inputs/outputs: config, stream, sent (every RTP packet with send time and TWCC seq), feedback (every TWCC packet decoded + raw), target (every target change)",
 			"encoder.jsonl":   "every encoded frame (size, keyframe, encode time, configured bitrate, CC target, rtpTs = RTP timestamp joining it to cc.jsonl sent and client.jsonl frame records) and every encoder reconfiguration",
 			"snapshots.jsonl": "periodic server snapshot (CC target and stats, encoder window rates, RTCP counters, RTP outbound/remote-inbound stats, pion GetStats every N)",
-			"owd.jsonl":       "server-side view of the one-way-delay channel: every ping received (client t1, server t2/t3)",
+			"owd.jsonl":       "server-side view of the one-way-delay channel: every ping received (client t1, server t2/t3) and every browser beacon received (--owd-up-interval: client tSend and clock offset, server tRecv, owdMs = client→server delay)",
 			"client.jsonl":    "everything the browser uploaded (t = server receive time, tClient = browser Date.now(); kind = stats, event, frame, owdBeacon, owdPing, owdSync, qoe, bye, ...)",
 		},
 	})

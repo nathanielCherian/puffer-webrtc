@@ -666,19 +666,31 @@ func analyze(dir string, info SessionInfo) (*analysis, error) {
 	// -- owd.jsonl (server side) --------------------------------------------
 	var owdStart any
 	serverPings := 0
+	beaconsUp, bBeaconUp := &dist{}, newBucketer(bw) // browser→server beacons (--owd-up-interval)
 	err = scan(dir, "owd", func(_ []byte, r *record) bool {
 		count("owd", r)
 		seeT(r.T)
-		if r.Kind == "start" {
+		switch r.Kind {
+		case "start":
 			_ = json.Unmarshal(r.Data, &owdStart)
-		} else if r.Kind == "ping" {
+		case "ping":
 			serverPings++
+		case "beacon":
+			var d struct {
+				OwdMs *float64 `json:"owdMs"` // null until the browser has a clock offset
+			}
+			if decode(r.Data, &d) && d.OwdMs != nil {
+				beaconsUp.add(*d.OwdMs)
+				bBeaconUp.add(rel(r.T), *d.OwdMs)
+			}
 		}
 		return true
 	})
 	if err != nil {
 		return nil, err
 	}
+	S["owdUpBeaconMs"] = bBeaconUp.points(mean)
+	S["owdUpBeaconMaxMs"] = bBeaconUp.points(maxOf)
 
 	// -- client.jsonl -------------------------------------------------------
 	type derived struct {
@@ -891,7 +903,7 @@ func analyze(dir string, info SessionInfo) (*analysis, error) {
 		client["firstRenderedAt"], client["lastRenderedAt"] = rel(frameFirst), rel(frameLast)
 	}
 	owd := map[string]any{
-		"start": owdStart, "serverPings": serverPings, "beacons": beaconsDown, "pingUp": pingUp, "pingDown": pingDown, "pingRtt": pingRtt,
+		"start": owdStart, "serverPings": serverPings, "beacons": beaconsDown, "beaconsUp": beaconsUp, "pingUp": pingUp, "pingDown": pingDown, "pingRtt": pingRtt,
 		"syncs": syncs, "clockOffsetMs": offset,
 	}
 	ser.ClockOffsetMs = offset

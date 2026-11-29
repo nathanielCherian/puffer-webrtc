@@ -528,6 +528,8 @@ function onServerMessage(text) {
     case 'hello':
       S.hello = msg;
       record('hello', msg);
+      // Go durations are nanoseconds.
+      if (S.owd && msg.config) S.owd.setUplink((msg.config.OWDUpInterval || 0) / 1e6, msg.config.OWDSize);
       logEvent('server', 'hello', `video ssrc ${msg.videoSsrc}, audio ssrc ${msg.audioSsrc}, ${msg.media.width}x${msg.media.height}@${fmtNum(msg.media.fps)}, source ${msg.source || 'file'}`);
       if (msg.simulcast) logEvent('server', 'simulcast', `layers ${msg.simulcast.layers.map((l) => `${l.name} ${Math.round(l.bitrateBps / 1000)}k`).join(' / ')}, padding ${msg.simulcast.padding}`);
       break;

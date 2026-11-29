@@ -15,6 +15,13 @@
 //   beacon  [0]=1 [1:5] seq u32 [5:13] tSend i64 [13:] padding
 //   ping    [0]=2 [1:5] id u32  [5:13] t1 f64 (our ms)
 //   pong    [0]=3 [1:5] id u32  [5:13] t1 f64 [13:21] t2 i64 (received) [21:29] t3 i64 (sent)
+//   beacon↑ [0]=4 [1:5] seq u32 [5:13] tSend f64 (our ms) [13:21] offset f64 (NaN before the first sync) [21:] padding
+//
+// When the server asks for it (--owd-up-interval, in its hello), we also send
+// beacons of our own at that interval. The server computes client→server OWD
+// for each one from the offset we put in it and logs it (owd.jsonl "beacon"),
+// so these are not recorded here. Like every page timer, they slow down to
+// about one per second while the tab is in the background.
 // ---------------------------------------------------------------------------
 class OwdProbe {
   // record(kind, data) is called for every beacon, ping and clock-sync change.
@@ -33,6 +40,11 @@ class OwdProbe {
     this.lastDown = null;
     this.lastUp = null;
     this.lastRtt = null;
+    this.up = null;       // { intervalMs, size } once the server asked for uplink beacons
+    this.upTimer = null;
+    this.upSeq = 0;
+    this.upSent = 0;
+    this.upSkipped = 0;   // not sent because the channel was backed up
     dc.binaryType = 'arraybuffer';
     dc.onmessage = (e) => this.onMessage(e.data);
   }
@@ -44,8 +56,37 @@ class OwdProbe {
   start() {
     this.ping();
     this.timer = setInterval(() => this.ping(), this.pingIntervalMs);
+    this.startUplinkTimer();
   }
-  stop() { clearInterval(this.timer); this.timer = null; }
+  stop() {
+    clearInterval(this.timer);
+    clearInterval(this.upTimer);
+    this.timer = this.upTimer = null;
+  }
+
+  // Send a beacon of `size` bytes to the server every intervalMs (0 = none).
+  // May be called before or after start(): the hello that carries the setting
+  // and the opening of this channel arrive in either order.
+  setUplink(intervalMs, size) {
+    this.up = intervalMs > 0 ? { intervalMs, size: Math.min(1100, Math.max(21, size || 0)) } : null;
+    this.startUplinkTimer();
+  }
+  startUplinkTimer() {
+    if (!this.up || !this.timer || this.upTimer) return;
+    this.upTimer = setInterval(() => this.beacon(), this.up.intervalMs);
+  }
+
+  beacon() {
+    if (this.dc.readyState !== 'open') return;
+    // Never queue beacons behind each other: that would turn into fake delay.
+    if (this.dc.bufferedAmount > 4 * this.up.size) { this.upSkipped++; return; }
+    const b = new DataView(new ArrayBuffer(this.up.size));
+    b.setUint8(0, 4);
+    b.setUint32(1, this.upSeq++);
+    b.setFloat64(13, this.best ? this.best.offsetMs : NaN);
+    b.setFloat64(5, OwdProbe.now());
+    try { this.dc.send(b.buffer); this.upSent++; } catch { /* closing */ }
+  }
 
   ping() {
     if (this.dc.readyState !== 'open') return;
@@ -103,6 +144,7 @@ class OwdProbe {
       beaconsReceived: this.received, beaconsLost: Math.max(0, expected - this.received), reordered: this.reordered,
       clockOffsetMs: this.best && this.best.offsetMs, clockRttMs: this.best && this.best.rttMs,
       lastDownMs: this.lastDown, lastUpMs: this.lastUp, lastRttMs: this.lastRtt,
+      upBeaconIntervalMs: this.up ? this.up.intervalMs : 0, upBeaconsSent: this.upSent, upBeaconsSkipped: this.upSkipped,
     };
   }
 }

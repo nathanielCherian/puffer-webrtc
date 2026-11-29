@@ -60,6 +60,7 @@ func main() {
 		pcStatsEvery  = flag.Int("pc-stats-every", 4, "include pion pc.GetStats() every N snapshots (0 = never)")
 		owdInterval   = flag.Duration("owd-interval", 20*time.Millisecond, "one-way-delay beacon interval")
 		owdSize       = flag.Int("owd-size", 13, "one-way-delay beacon size in bytes (13..1100)")
+		owdUpInterval = flag.Duration("owd-up-interval", 20*time.Millisecond, "interval of the one-way-delay beacons the browser sends to the server (0 = none: uplink delay only from the 250 ms pings)")
 		logDir        = flag.String("log-dir", "logs", "root directory for per-session log directories")
 		clientTimeout = flag.Duration("client-timeout", 10*time.Second, "close a session when nothing at all (RTCP, STUN, DataChannel) has arrived from its client for this long; 0 = Pion's defaults (about 30s)")
 		ignoreNACKs   = flag.Bool("ignore-nacks", false, "experiment: never retransmit; the browser's NACKs are still received and logged, but go unanswered")
@@ -141,7 +142,7 @@ func main() {
 		AudioBitrate: *audioBitrate, Headroom: *headroom, KeyIntSec: *keyintSec,
 		X264Preset: *preset, X264Threads: *threads,
 		SnapshotInterval: *snapInt, PCStatsEvery: *pcStatsEvery,
-		OWDInterval: *owdInterval, OWDSize: *owdSize,
+		OWDInterval: *owdInterval, OWDSize: *owdSize, OWDUpInterval: *owdUpInterval,
 		LogDir: *logDir, ConnectTimeout: 30 * time.Second, ClientTimeout: *clientTimeout, IgnoreNACKs: *ignoreNACKs, PaddingBytes: *paddingBytes, MaxSessions: *maxSessions,
 		ICEServers: iceServers,
 	}
