@@ -39,34 +39,35 @@ func envName(flagName string) string {
 
 func main() {
 	var (
-		httpAddr      = flag.String("http-addr", ":8080", "HTTP(S) listen address")
-		tlsCert       = flag.String("tls-cert", "", "TLS certificate file (enables HTTPS)")
-		tlsKey        = flag.String("tls-key", "", "TLS key file")
-		videoPath     = flag.String("video", "media/standin.mp4", "source video file (looped)")
-		publicIP      = flag.String("public-ip", "", "public IP(s) to advertise in ICE host candidates, comma-separated (cloud VMs behind 1:1 NAT)")
-		udpPort       = flag.Int("udp-port", 50000, "single UDP port for all WebRTC media (0 = ephemeral ports)")
-		udpBind       = flag.String("udp-bind", "", "IP address to bind the media port to (default: all interfaces)")
-		stunURLs      = flag.String("stun", "", "STUN server URL(s), comma-separated")
-		ipv6          = flag.Bool("ipv6", false, "also gather IPv6 candidates")
-		startBitrate  = flag.Int("start-bitrate", 1_000_000, "GCC initial bitrate (bps)")
-		minBitrate    = flag.Int("min-bitrate", 100_000, "GCC minimum bitrate (bps)")
-		maxBitrate    = flag.Int("max-bitrate", 3_200_000, "GCC maximum bitrate (bps)")
-		audioBitrate  = flag.Int("audio-bitrate", 64_000, "Opus bitrate (bps)")
-		headroom      = flag.Float64("headroom", 0.9, "fraction of the CC target given to audio+video payload")
-		keyintSec     = flag.Float64("keyint", 0, "seconds between periodic IDRs (0 = only on PLI/FIR)")
-		preset        = flag.String("x264-preset", "veryfast", "x264 preset")
-		threads       = flag.Int("x264-threads", 0, "x264 threads (0 = auto)")
-		snapInt       = flag.Duration("snapshot-interval", 250*time.Millisecond, "server snapshot period (snapshots.jsonl and the page)")
-		pcStatsEvery  = flag.Int("pc-stats-every", 4, "include pion pc.GetStats() every N snapshots (0 = never)")
-		owdInterval   = flag.Duration("owd-interval", 20*time.Millisecond, "one-way-delay beacon interval")
-		owdSize       = flag.Int("owd-size", 13, "one-way-delay beacon size in bytes (13..1100)")
-		owdUpInterval = flag.Duration("owd-up-interval", 20*time.Millisecond, "interval of the one-way-delay beacons the browser sends to the server (0 = none: uplink delay only from the 250 ms pings)")
-		logDir        = flag.String("log-dir", "logs", "root directory for per-session log directories")
-		clientTimeout = flag.Duration("client-timeout", 10*time.Second, "close a session when nothing at all (RTCP, STUN, DataChannel) has arrived from its client for this long; 0 = Pion's defaults (about 30s)")
-		ignoreNACKs   = flag.Bool("ignore-nacks", false, "experiment: never retransmit; the browser's NACKs are still received and logged, but go unanswered")
-		paddingBytes  = flag.Int("padding-bytes", probe.MaxBytes, "size of one simulcast padding packet (1..1024): up to 255 it is an RTP padding-only packet; above that, each whole 256 bytes is zero filler in the RFC 8285 header-extension block and the rest RTP padding")
-		maxSessions   = flag.Int("max-sessions", 8, "maximum concurrent viewers (each costs ~1 CPU core at 720p30)")
-		simulcastSpec = flag.String("simulcast", "", "shared pre-encoded renditions to offer as the \"simulcast\" source: "+
+		httpAddr       = flag.String("http-addr", ":8080", "HTTP(S) listen address")
+		tlsCert        = flag.String("tls-cert", "", "TLS certificate file (enables HTTPS)")
+		tlsKey         = flag.String("tls-key", "", "TLS key file")
+		videoPath      = flag.String("video", "media/standin.mp4", "source video file (looped)")
+		publicIP       = flag.String("public-ip", "", "public IP(s) to advertise in ICE host candidates, comma-separated (cloud VMs behind 1:1 NAT)")
+		udpPort        = flag.Int("udp-port", 50000, "single UDP port for all WebRTC media (0 = ephemeral ports)")
+		udpBind        = flag.String("udp-bind", "", "IP address to bind the media port to (default: all interfaces)")
+		stunURLs       = flag.String("stun", "", "STUN server URL(s), comma-separated")
+		ipv6           = flag.Bool("ipv6", false, "also gather IPv6 candidates")
+		startBitrate   = flag.Int("start-bitrate", 1_000_000, "GCC initial bitrate (bps)")
+		minBitrate     = flag.Int("min-bitrate", 100_000, "GCC minimum bitrate (bps)")
+		maxBitrate     = flag.Int("max-bitrate", 3_200_000, "GCC maximum bitrate (bps)")
+		audioBitrate   = flag.Int("audio-bitrate", 64_000, "Opus bitrate (bps)")
+		headroom       = flag.Float64("headroom", 0.9, "fraction of the CC target given to audio+video payload")
+		keyintSec      = flag.Float64("keyint", 0, "seconds between periodic IDRs (0 = only on PLI/FIR)")
+		preset         = flag.String("x264-preset", "veryfast", "x264 preset")
+		threads        = flag.Int("x264-threads", 0, "x264 threads (0 = auto)")
+		snapInt        = flag.Duration("snapshot-interval", 250*time.Millisecond, "server snapshot period (snapshots.jsonl and the page)")
+		pcStatsEvery   = flag.Int("pc-stats-every", 4, "include pion pc.GetStats() every N snapshots (0 = never)")
+		owdInterval    = flag.Duration("owd-interval", 20*time.Millisecond, "one-way-delay beacon interval")
+		owdSize        = flag.Int("owd-size", 13, "one-way-delay beacon size in bytes (13..1100)")
+		uploadInterval = flag.Duration("upload-interval", 2*time.Second, "how long the browser buffers its records before uploading them (the page's default; its own setting overrides it). Longer keeps the uplink quiet between uploads but makes each one a bigger burst")
+		owdUpInterval  = flag.Duration("owd-up-interval", 20*time.Millisecond, "interval of the one-way-delay beacons the browser sends to the server (0 = none: uplink delay only from the 250 ms pings)")
+		logDir         = flag.String("log-dir", "logs", "root directory for per-session log directories")
+		clientTimeout  = flag.Duration("client-timeout", 10*time.Second, "close a session when nothing at all (RTCP, STUN, DataChannel) has arrived from its client for this long; 0 = Pion's defaults (about 30s)")
+		ignoreNACKs    = flag.Bool("ignore-nacks", false, "experiment: never retransmit; the browser's NACKs are still received and logged, but go unanswered")
+		paddingBytes   = flag.Int("padding-bytes", probe.MaxBytes, "size of one simulcast padding packet (1..1024): up to 255 it is an RTP padding-only packet; above that, each whole 256 bytes is zero filler in the RFC 8285 header-extension block and the rest RTP padding")
+		maxSessions    = flag.Int("max-sessions", 8, "maximum concurrent viewers (each costs ~1 CPU core at 720p30)")
+		simulcastSpec  = flag.String("simulcast", "", "shared pre-encoded renditions to offer as the \"simulcast\" source: "+
 			"name=host:port@bitrate,... (MPEG-TS over UDP, e.g. high=127.0.0.1:5001@2500k,mid=127.0.0.1:5002@800k,low=127.0.0.1:5003@250k)")
 		simulcastAudio = flag.String("simulcast-audio", "", "rendition whose AAC audio is transcoded (once) to Opus for simulcast sessions; default the highest, \"none\" for no audio")
 	)
@@ -142,7 +143,7 @@ func main() {
 		AudioBitrate: *audioBitrate, Headroom: *headroom, KeyIntSec: *keyintSec,
 		X264Preset: *preset, X264Threads: *threads,
 		SnapshotInterval: *snapInt, PCStatsEvery: *pcStatsEvery,
-		OWDInterval: *owdInterval, OWDSize: *owdSize, OWDUpInterval: *owdUpInterval,
+		OWDInterval: *owdInterval, OWDSize: *owdSize, OWDUpInterval: *owdUpInterval, UploadInterval: *uploadInterval,
 		LogDir: *logDir, ConnectTimeout: 30 * time.Second, ClientTimeout: *clientTimeout, IgnoreNACKs: *ignoreNACKs, PaddingBytes: *paddingBytes, MaxSessions: *maxSessions,
 		ICEServers: iceServers,
 	}
@@ -227,7 +228,8 @@ func main() {
 		}
 		// The browser gives up on an upload after 15 s and sends it again; do not
 		// keep reading a body that stalled for longer than that.
-		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(30 * time.Second))
+		started := time.Now()
+		_ = http.NewResponseController(w).SetReadDeadline(started.Add(30 * time.Second))
 		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<20))
 		var tooLarge *http.MaxBytesError
 		switch {
@@ -238,7 +240,9 @@ func main() {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
+		read := time.Since(started)
 		n, err := s.AppendClient(body)
+		s.LogUpload(started, read, requestHeaderBytes(r), len(body), n)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
@@ -278,6 +282,18 @@ func splitList(s string) []string {
 		}
 	}
 	return out
+}
+
+// requestHeaderBytes is about what the request line and headers took on the
+// wire as HTTP/1.1 (HTTP/2 compresses them, so there it is an upper bound).
+func requestHeaderBytes(r *http.Request) int {
+	n := len(r.Method) + len(r.RequestURI) + len(r.Proto) + 4 + len("Host: ") + len(r.Host) + 2 + 2
+	for k, vs := range r.Header {
+		for _, v := range vs {
+			n += len(k) + len(v) + 4
+		}
+	}
+	return n
 }
 
 func clientAddr(r *http.Request) string {

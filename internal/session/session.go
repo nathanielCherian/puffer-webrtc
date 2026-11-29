@@ -53,6 +53,7 @@ type Config struct {
 	OWDInterval                          time.Duration
 	OWDSize                              int           // beacon bytes (13..1100)
 	OWDUpInterval                        time.Duration // browser->server beacons; 0 = none
+	UploadInterval                       time.Duration // page default: how long the browser buffers records between uploads
 	LogDir                               string
 	ConnectTimeout                       time.Duration
 	ClientTimeout                        time.Duration // close when the client has been silent this long (0 = Pion's ICE defaults)
@@ -241,7 +242,7 @@ func (m *Manager) HandleOffer(ctx context.Context, req OfferRequest, remoteAddr 
 			"encoder.jsonl":   "every encoded frame (size, keyframe, encode time, configured bitrate, CC target, rtpTs = RTP timestamp joining it to cc.jsonl sent and client.jsonl frame records) and every encoder reconfiguration",
 			"snapshots.jsonl": "periodic server snapshot (CC target and stats, encoder window rates, RTCP counters, RTP outbound/remote-inbound stats, pion GetStats every N)",
 			"owd.jsonl":       "server-side view of the one-way-delay channel: every ping received (client t1, server t2/t3) and every browser beacon received (--owd-up-interval: client tSend and clock offset, server tRecv, owdMs = client→server delay)",
-			"client.jsonl":    "everything the browser uploaded (t = server receive time, tClient = browser Date.now(); kind = stats, event, frame, owdBeacon, owdPing, owdSync, qoe, bye, ...)",
+			"client.jsonl":    "everything the browser uploaded (t = server receive time, tClient = browser Date.now(); kind = stats, event, frame, owdBeacon, owdPing, owdSync, qoe, bye, ...) plus one server-written record per upload request (kind = upload, via = server: arrival time, read time, bytes)",
 		},
 	})
 	log.Printf("[%s] new session from %s (log: %s)", s.id, remoteAddr, s.log.Dir)
@@ -779,6 +780,21 @@ func (s *Session) onClientMessage(data []byte) {
 		head.Type = "unknown"
 	}
 	s.log.Write("client", clientRecord{T: logs.NowMs(), TClient: head.T, Kind: head.Type, Via: "dc", Data: json.RawMessage(data)})
+}
+
+// LogUpload records one POST /client-log in client.jsonl (kind "upload", via
+// "server"): when the request arrived, how long its body took to read and how
+// big it was, so the uplink load of the measurement itself can be charted.
+func (s *Session) LogUpload(start time.Time, read time.Duration, headerBytes, bodyBytes, stored int) {
+	s.log.Write("client", clientRecord{T: logs.Ms(start.Add(read)), Kind: "upload", Via: "server", Data: mustJSON(map[string]any{
+		"startMs": logs.Ms(start), "readMs": float64(read.Microseconds()) / 1000,
+		"bytes": bodyBytes, "headerBytes": headerBytes, "records": stored,
+	})})
+}
+
+func mustJSON(v any) json.RawMessage {
+	b, _ := json.Marshal(v)
+	return b
 }
 
 // clientRecord is one line of client.jsonl.

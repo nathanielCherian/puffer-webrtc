@@ -226,7 +226,7 @@ function renderDetail() {
 
 // -- Overview ---------------------------------------------------------------
 function renderOverview(root, S) {
-  const s = S.session, q = (S.client && S.client.qoe) || {}, qv = q.video || {}, qa = q.audio || {}, enc = S.encoder || {}, cc = S.cc || {}, rt = S.rtcp || {}, owd = S.owd || {};
+  const s = S.session, q = (S.client && S.client.qoe) || {}, qv = q.video || {}, qa = q.audio || {}, enc = S.encoder || {}, cc = S.cc || {}, rt = S.rtcp || {}, owd = S.owd || {}, up = S.uplink || {};
   const d = (x) => x || {};
   const tile = (label, value, unit, note, level) => h('div', { class: 'tile' + (level ? ' ' + level : '') },
     h('div', { class: 'label' }, label), h('div', { class: 'value num' }, typeof value === 'string' ? value : fmtNum(value), unit ? h('small', {}, unit) : null), note ? h('div', { class: 'note' }, note) : null);
@@ -245,6 +245,8 @@ function renderOverview(root, S) {
     owd.beaconsUp
       ? tile('OWD up', owd.beaconsUp.median, 'ms', `p95 ${fmtNum(owd.beaconsUp.p95)} · max ${fmtNum(owd.beaconsUp.max)}`)
       : tile('OWD up', d(owd.pingUp).median, 'ms', owd.pingUp ? `p95 ${fmtNum(owd.pingUp.p95)} · ${owd.pingUp.n} pings` : ''),
+    tile('Uplink overhead', up.uploads || up.owdBytes ? (up.uploadKbps || 0) + (up.owdKbps || 0) : null, 'kbps',
+      up.uploads || up.owdBytes ? `log uploads ${fmtNum(up.uploadKbps)} (${up.uploads} × ${fmtNum(d(up.uploadSize).median / 1000)} kB) · OWD ${fmtNum(up.owdKbps)}` : 'not recorded'),
     tile('RTT (RR)', d(d(rt.rr).video).rttMs && rt.rr.video.rttMs.median, 'ms', d(d(rt.rr).video).rttMs ? `p95 ${fmtNum(rt.rr.video.rttMs.p95)}` : 'no receiver reports'),
     tile('Startup', q.startupMs, 'ms', q.firstFrameMs ? `first frame ${fmtNum(q.firstFrameMs)} ms, connect ${fmtNum(q.connectMs)} ms` : ''),
     tile('Jitter buffer', qv.jitterBufferDelayMeanMs, 'ms', 'mean per emitted frame'),
@@ -407,6 +409,7 @@ const CHARTS = [
   { title: 'Network delay', unit: 'ms', series: [
     ['owdDownMs', 'OWD down (beacons, mean)'], ['owdUpBeaconMs', 'OWD up (beacons, mean)'], ['owdUpMs', 'OWD up (pings)'], ['twccDelayMsMean', 'TWCC queueing delay (mean)'], ['rrRttVideoMs', 'RTT from RR (video)'],
     ['rttClientMs', 'RTT (browser candidate pair)', { off: true }], ['owdDownMaxMs', 'OWD down (max)', { off: true }], ['owdUpBeaconMaxMs', 'OWD up (beacons, max)', { off: true }], ['twccDelayMsMax', 'TWCC queueing delay (max)', { off: true }], ['owdRttMs', 'OWD ping RTT', { off: true }]] },
+  { title: 'Uplink load of the measurement (browser → server, estimated)', unit: 'kbps', series: [['upLogUploadKbps', 'log uploads (HTTP)'], ['upOwdKbps', 'OWD beacons + pings']] },
   { title: 'GCC delay detector', unit: 'ms', series: [['gccDelayEstimateMs', 'delay estimate'], ['gccDelayMeasurementMs', 'delay measurement', { off: true }], ['gccDelayThresholdMs', 'adaptive threshold']] },
   { title: 'Pacer queue', unit: 'ms', series: [['pacerQueueMsMean', 'mean'], ['pacerQueueMsMax', 'max']] },
   { title: 'Playout pipeline (browser)', unit: 'ms per frame', series: [
@@ -724,7 +727,7 @@ const QOE_CATS = [
     kinds: { client: ['framesDropped', 'resolution', 'decoder', 'candidatePairChange', 'visibility', 'firstRenderedFrame', 'start', 'stop', 'uploadError'], server: ['loop', 'media', 'closed'] } },
   { id: 'layer', lane: 'layer', name: 'simulcast layer switch / pending', slot: 9, kinds: { server: ['layer', 'layerPending'], encoder: ['layer'] } },
 ];
-const QOE_BITRATE = { title: 'Bitrate', unit: 'kbps', series: [['ccTargetKbps', 'CC target (GCC)', { step: true }], ['encOutKbps', 'server encoded rate (encoder output)'], ['recvKbps', 'received by browser'], ['sendKbps', 'sent on the wire', { off: true }], ['encCfgKbps', 'encoder configured / simulcast layer', { off: true }], ['padKbps', 'padding (simulcast)', { off: true }], ['sendTotalKbps', 'total send incl. padding (simulcast)', { off: true }]] };
+const QOE_BITRATE = { title: 'Bitrate', unit: 'kbps', series: [['ccTargetKbps', 'CC target (GCC)', { step: true }], ['encOutKbps', 'server encoded rate (encoder output)'], ['recvKbps', 'received by browser'], ['sendKbps', 'sent on the wire', { off: true }], ['encCfgKbps', 'encoder configured / simulcast layer', { off: true }], ['padKbps', 'padding (simulcast)', { off: true }], ['sendTotalKbps', 'total send incl. padding (simulcast)', { off: true }], ['upLogUploadKbps', 'uplink: log uploads (est.)', { off: true }], ['upOwdKbps', 'uplink: OWD beacons + pings (est.)', { off: true }]] };
 const QOE_OWD = { title: 'One-way delay', unit: 'ms', series: [['owdDownMs', 'server → browser (beacons, bucket mean)'], ['owdUpBeaconMs', 'browser → server (beacons, bucket mean)'], ['owdUpMs', 'browser → server (pings)'], ['owdDownMaxMs', 'server → browser (bucket max)', { off: true }], ['owdUpBeaconMaxMs', 'browser → server (bucket max)', { off: true }], ['twccDelayMsMean', 'TWCC queueing delay (relative)', { off: true }]] };
 const QOE_LATENCY = { title: 'Glass-to-glass latency', unit: 'ms per frame', optional: true, series: [['frE2eMs', 'encode start → display (bucket median)'], ['frE2eMaxMs', 'encode start → display (bucket max)', { off: true }], ['frJitterBufferMs', 'of which jitter buffer'], ['frNetworkMs', 'of which network'], ['frPacerSpanMs', 'of which pacer span', { off: true }]] };
 

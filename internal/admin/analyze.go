@@ -117,6 +117,53 @@ func maxOf(a *agg) float64 { return a.max }
 func minOf(a *agg) float64 { return a.min }
 func sum(a *agg) float64   { return a.sum }
 
+// spread adds total to b evenly over [t, t+dur] seconds, so something that took
+// longer than a bucket (a large upload) is charted over the time it took.
+func spread(b *bucketer, t, dur, total float64) {
+	if dur <= 0 || math.IsNaN(dur) {
+		b.add(t, total)
+		return
+	}
+	for at := t; at < t+dur; {
+		next := math.Min(t+dur, (math.Floor(at/b.width)+1)*b.width)
+		if next <= at {
+			next = t + dur
+		}
+		b.add((at+next)/2, total*(next-at)/dur)
+		at = next
+	}
+}
+
+// ratePerSec is sumPerSec with a zero for every empty bucket up to end
+// seconds, so a bursty series is drawn as bursts and not as a line joining them.
+func (b *bucketer) ratePerSec(scale, end float64) []Point {
+	last := int(math.Floor(end / b.width))
+	for k := range b.bins {
+		if k > last {
+			last = k
+		}
+	}
+	out := make([]Point, 0, last+1)
+	for k := 0; k <= last; k++ {
+		v := 0.0
+		if a := b.bins[k]; a != nil {
+			v = a.sum * scale / b.width
+		}
+		out = append(out, Point{(float64(k) + 0.5) * b.width, v})
+	}
+	return out
+}
+
+// tcpOverhead scales HTTP bytes to an estimate of the bytes on the wire: 40
+// bytes of IP+TCP header per 1460-byte segment, and about as much again for
+// TLS records and retransmissions.
+const tcpOverhead = 1.05
+
+// owdWireBytes estimates the IP packet carrying one message of the given size
+// on the owd DataChannel: IPv4 20 + UDP 8 + DTLS record 13 + AEAD nonce and tag
+// 24 + SCTP common header 12 + DATA chunk header 16, payload padded to 4 bytes.
+func owdWireBytes(payload float64) float64 { return 93 + math.Ceil(payload/4)*4 }
+
 // sumPerSec turns a per-bucket total into a rate.
 func (b *bucketer) sumPerSec(scale float64) []Point {
 	return b.points(func(a *agg) float64 { return a.sum * scale / b.width })
@@ -667,6 +714,10 @@ func analyze(dir string, info SessionInfo) (*analysis, error) {
 	var owdStart any
 	serverPings := 0
 	beaconsUp, bBeaconUp := &dist{}, newBucketer(bw) // browser→server beacons (--owd-up-interval)
+	// Uplink load of the measurement itself: what the browser sends on the owd
+	// channel here, and its log uploads (client.jsonl "upload") further down.
+	var owdUpBytes float64
+	bOwdUpBytes := newBucketer(bw)
 	err = scan(dir, "owd", func(_ []byte, r *record) bool {
 		count("owd", r)
 		seeT(r.T)
@@ -675,11 +726,19 @@ func analyze(dir string, info SessionInfo) (*analysis, error) {
 			_ = json.Unmarshal(r.Data, &owdStart)
 		case "ping":
 			serverPings++
+			owdUpBytes += owdWireBytes(13)
+			bOwdUpBytes.add(rel(r.T), owdWireBytes(13))
 		case "beacon":
 			var d struct {
 				OwdMs *float64 `json:"owdMs"` // null until the browser has a clock offset
+				Size  float64  `json:"size"`
 			}
-			if decode(r.Data, &d) && d.OwdMs != nil {
+			if !decode(r.Data, &d) {
+				break
+			}
+			owdUpBytes += owdWireBytes(d.Size)
+			bOwdUpBytes.add(rel(r.T), owdWireBytes(d.Size))
+			if d.OwdMs != nil {
 				beaconsUp.add(*d.OwdMs)
 				bBeaconUp.add(rel(r.T), *d.OwdMs)
 			}
@@ -740,11 +799,29 @@ func analyze(dir string, info SessionInfo) (*analysis, error) {
 	bBeacon, bPingUp, bPingDown, bPingRtt := newBucketer(bw), newBucketer(bw), newBucketer(bw), newBucketer(bw)
 	bFreezes, bFreezeMs, bPauses, bDropped, bNacks, bPlis, bRtxRecv := newBucketer(bw), newBucketer(bw), newBucketer(bw), newBucketer(bw), newBucketer(bw), newBucketer(bw), newBucketer(bw)
 	bRenderStall := newBucketer(bw)
+	uploads, uploadBytes, uploadSizes, bUploadBytes := 0, 0.0, &dist{}, newBucketer(bw)
 	frames := 0
 	var frameFirst, frameLast float64
 	err = scan(dir, "client", func(_ []byte, r *record) bool {
 		count("client", r)
 		seeT(r.T)
+		if r.Kind == "upload" && r.Via == "server" {
+			// Written by the server for each POST /client-log, not a browser record.
+			var d struct {
+				StartMs     float64 `json:"startMs"`
+				ReadMs      float64 `json:"readMs"`
+				Bytes       float64 `json:"bytes"`
+				HeaderBytes float64 `json:"headerBytes"`
+			}
+			if decode(r.Data, &d) {
+				wire := (d.Bytes + d.HeaderBytes) * tcpOverhead
+				uploads++
+				uploadBytes += wire
+				uploadSizes.add(wire)
+				spread(bUploadBytes, rel(d.StartMs), d.ReadMs/1000, wire)
+			}
+			return true
+		}
 		clientKinds[r.Kind]++
 		tc := r.TClient + offset // browser record time on the server clock
 		t := rel(tc)
@@ -907,6 +984,15 @@ func analyze(dir string, info SessionInfo) (*analysis, error) {
 		"syncs": syncs, "clockOffsetMs": offset,
 	}
 	ser.ClockOffsetMs = offset
+	// Estimated wire rates; see the README ("Uplink load of the measurement").
+	if uploads > 0 || owdUpBytes > 0 {
+		S["upLogUploadKbps"] = bUploadBytes.ratePerSec(8.0/1000, rel(maxT))
+		S["upOwdKbps"] = bOwdUpBytes.ratePerSec(8.0/1000, rel(maxT))
+	}
+	uplink := map[string]any{"uploads": uploads, "uploadBytes": uploadBytes, "uploadSize": uploadSizes, "owdBytes": owdUpBytes}
+	if secs := rel(maxT); secs > 0 {
+		uplink["uploadKbps"], uplink["owdKbps"] = uploadBytes*8/1000/secs, owdUpBytes*8/1000/secs
+	}
 
 	// -- per-frame latency (join of encoder, cc and client on the RTP timestamp)
 	fr := ft.finish(rel, bw, delayMin, offset, syncs)
@@ -954,6 +1040,7 @@ func analyze(dir string, info SessionInfo) (*analysis, error) {
 		"rtcp":         map[string]any{"counts": rtcpCounts, "nacks": nacks, "nackedSeqs": nackedSeqs, "retransmits": retransmits, "rr": rr, "rrLast": rrLast},
 		"client":       client,
 		"owd":          owd,
+		"uplink":       uplink,
 		"frames":       fr.summary,
 		"markers":      ser.MarkersTotal,
 	}

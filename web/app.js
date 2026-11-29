@@ -138,6 +138,9 @@ $('source').onchange = updateSourceUI;
 async function loadSources() {
   let info;
   try { info = await (await fetch('info')).json(); } catch { return; }
+  // The server's --upload-interval is this page's default (Go durations are ns).
+  const upNs = info.config && info.config.UploadInterval;
+  if (upNs > 0) $('uploadInterval').value = Math.max(250, Math.round(upNs / 1e6));
   const sim = info.simulcast;
   if (!sim || !sim.layers) return;
   const o = document.createElement('option');

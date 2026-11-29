@@ -37,8 +37,8 @@ func TestOwdUpBeacon(t *testing.T) {
 	send(10, math.NaN()) // before the first clock sync: no delay yet
 	send(11, offset)
 	send(13, offset)
-	send(12, offset) // reordered
-	send(16, offset) // 14 and 15 lost
+	send(12, offset)                                   // reordered
+	send(16, offset)                                   // 14 and 15 lost
 	s.onOwdMessage(nil, []byte{owdTypeUpBeacon, 0, 0}) // truncated: ignored
 
 	snap := s.owd.snapshot()
