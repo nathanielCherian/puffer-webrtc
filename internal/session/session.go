@@ -155,6 +155,9 @@ type Session struct {
 	clientUploads atomic.Int64
 	clientRecords atomic.Int64
 	clientBytes   atomic.Int64
+	clientDups    atomic.Int64
+	clientMu      sync.Mutex
+	clientSeq     int64 // highest record seq stored from HTTP uploads
 
 	closeOnce sync.Once
 }
@@ -705,7 +708,7 @@ func (s *Session) snapshot(full bool) map[string]any {
 		"rtp":     map[string]any{"video": s.interceptorStats(s.videoSSRC), "audio": s.interceptorStats(s.audioSSRC)},
 		"resends": s.resends.Snapshot(),
 		"owd":     s.owd.snapshot(),
-		"client":  map[string]any{"uploads": s.clientUploads.Load(), "records": s.clientRecords.Load(), "bytes": s.clientBytes.Load()},
+		"client":  map[string]any{"uploads": s.clientUploads.Load(), "records": s.clientRecords.Load(), "bytes": s.clientBytes.Load(), "duplicates": s.clientDups.Load()},
 	}
 	if p := s.pipe.Load(); p != nil {
 		pos, loops := p.MediaPosition()
@@ -782,17 +785,22 @@ type clientRecord struct {
 	T       float64         `json:"t"`              // server receive time
 	TClient float64         `json:"tClient"`        // browser Date.now() when the record was made
 	Perf    float64         `json:"perf,omitempty"` // browser performance.now() when the record was made
+	Seq     int64           `json:"seq,omitempty"`  // browser's record number (1, 2, ...); a gap means records never arrived
 	Kind    string          `json:"kind"`
 	Via     string          `json:"via,omitempty"` // "http" (periodic upload) or "dc"
 	Data    json.RawMessage `json:"data"`
 }
 
 // AppendClient stores a batch uploaded by the browser: {"records": [{"t", "kind", "data"}, ...]}.
+// The browser sends a batch again when it did not see the response, so numbered
+// records (seq) are stored only once: those at or below the highest seq already
+// stored are skipped. It returns the number of records stored.
 func (s *Session) AppendClient(body []byte) (int, error) {
 	var batch struct {
 		Records []struct {
 			T    float64         `json:"t"`
 			Perf float64         `json:"perf"`
+			Seq  int64           `json:"seq"`
 			Kind string          `json:"kind"`
 			Data json.RawMessage `json:"data"`
 		} `json:"records"`
@@ -801,13 +809,24 @@ func (s *Session) AppendClient(body []byte) (int, error) {
 		return 0, err
 	}
 	now := logs.NowMs()
+	stored := 0
+	s.clientMu.Lock()
 	for _, r := range batch.Records {
-		s.log.Write("client", clientRecord{T: now, TClient: r.T, Perf: r.Perf, Kind: r.Kind, Via: "http", Data: r.Data})
+		if r.Seq > 0 {
+			if r.Seq <= s.clientSeq {
+				continue
+			}
+			s.clientSeq = r.Seq
+		}
+		s.log.Write("client", clientRecord{T: now, TClient: r.T, Perf: r.Perf, Seq: r.Seq, Kind: r.Kind, Via: "http", Data: r.Data})
+		stored++
 	}
+	s.clientMu.Unlock()
 	s.clientUploads.Add(1)
-	s.clientRecords.Add(int64(len(batch.Records)))
+	s.clientRecords.Add(int64(stored))
 	s.clientBytes.Add(int64(len(body)))
-	return len(batch.Records), nil
+	s.clientDups.Add(int64(len(batch.Records) - stored))
+	return stored, nil
 }
 
 // send marshals v and sends it on the telemetry DataChannel, dropping the

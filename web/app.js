@@ -2,17 +2,16 @@
 
 // ---------------------------------------------------------------------------
 // Session state. Every measurement becomes a record {t, perf, kind, data}; records
-// are uploaded to the server in batches (POST /client-log) and, optionally,
-// kept in memory for Download JSON.
+// are uploaded to the server in batches (POST /client-log, see upload.js) and,
+// optionally, kept in memory for Download JSON.
 // ---------------------------------------------------------------------------
 const S = {
-  pc: null, dc: null, owdDc: null, owd: null,
+  pc: null, dc: null, owdDc: null, owd: null, up: null,
   sessionId: null, logDir: null, hello: null,
   t0Perf: 0, t0Wall: 0, timers: [], tick: 0,
-  pending: [], all: [], keepLocal: true,
+  all: [], keepLocal: true,
   prev: null, prevT: 0,
   qoe: null, lastServer: null, lastDerived: null,
-  uploading: false, uploadErrors: 0, uploadedRecords: 0, uploadedBatches: 0,
   renderFps: null, renderFpsCount: 0, lastRenderFpsAt: 0,
   showStats: true,
 };
@@ -75,7 +74,7 @@ function setShowStats(on, why) {
 // ---------------------------------------------------------------------------
 function record(kind, data) {
   const rec = { t: Date.now(), perf: performance.now(), kind, data };
-  S.pending.push(rec);
+  if (S.up) S.up.push(rec);
   if (S.keepLocal) S.all.push(rec);
   return rec;
 }
@@ -108,12 +107,9 @@ document.addEventListener('visibilitychange', () => {
   logEvent('client', 'visibility', document.visibilityState);
   if (S.qoe) { S.qoe.lastFrameAt = null; S.renderFpsCount = 0; S.lastRenderFpsAt = performance.now(); }
 });
-window.addEventListener('beforeunload', () => {
+window.addEventListener('pagehide', () => {
   // Best effort: the last few records go out with the page.
-  if (S.sessionId && S.pending.length) {
-    const body = JSON.stringify({ records: S.pending.slice(-500) });
-    navigator.sendBeacon(`client-log?session=${S.sessionId}`, new Blob([body], { type: 'application/json' }));
-  }
+  if (S.up) S.up.beacon();
 });
 
 // ---------------------------------------------------------------------------
@@ -197,9 +193,9 @@ async function start() {
   for (const id of sessionInputs) $(id).disabled = true;
   const cfg = settings();
   Object.assign(S, {
-    pending: [], all: [], keepLocal: cfg.keepLocal, prev: null, prevT: 0, tick: 0, qoe: newQoE(),
+    all: [], keepLocal: cfg.keepLocal, prev: null, prevT: 0, tick: 0, qoe: newQoE(),
     sessionId: null, logDir: null, hello: null, lastServer: null, lastDerived: null,
-    uploading: false, uploadErrors: 0, uploadedRecords: 0, uploadedBatches: 0,
+    up: new Uploader({ onError: (err) => logEvent('client', 'uploadError', err.message) }),
     renderFps: null, renderFpsCount: 0,
   });
   $('events').innerHTML = '';
@@ -264,6 +260,7 @@ async function start() {
     const body = await res.json();
     if (!res.ok) throw new Error(body.error || res.statusText);
     S.sessionId = body.sessionId;
+    S.up.setSession(body.sessionId);
     S.logDir = body.logDir;
     logEvent('client', 'answer', `session ${body.sessionId} (server log dir ${body.logDir})`);
     await pc.setRemoteDescription({ type: body.type, sdp: body.sdp });
@@ -277,7 +274,7 @@ async function start() {
   if ('requestVideoFrameCallback' in HTMLVideoElement.prototype) video.requestVideoFrameCallback(onFrame);
   else logEvent('client', 'warning', 'requestVideoFrameCallback unsupported; render-stall metrics disabled');
   S.timers.push(setInterval(pollStats, cfg.statsIntervalMs));
-  S.timers.push(setInterval(() => upload(false), cfg.uploadIntervalMs));
+  S.timers.push(setInterval(() => S.up.flush(), cfg.uploadIntervalMs));
   S.timers.push(setInterval(drawCharts, 250));
 }
 
@@ -291,6 +288,9 @@ function waitForGathering(pc, timeoutMs) {
   });
 }
 
+// Stopping ends the media first and uploads the rest of the log afterwards, in
+// the background and for a bounded time, so a slow or dead upload path cannot
+// hold the page in "stopping…".
 async function stop(reason) {
   for (const t of S.timers) clearInterval(t);
   S.timers = [];
@@ -298,48 +298,23 @@ async function stop(reason) {
   logEvent('client', 'stop', reason);
   setStatus('stopping…');
   $('stop').disabled = true;
-  if (S.pc) {
-    const pc = S.pc;
-    try { await pollStats(); } catch { /* ignore */ }
+  const pc = S.pc, up = S.up;
+  if (pc) {
+    // One last stats sample, unless getStats does not answer promptly.
+    try { await Promise.race([pollStats(), new Promise((resolve) => setTimeout(resolve, 1000))]); } catch { /* ignore */ }
     record('qoe', qoeSummary());
-    record('bye', { reason, owd: S.owd && S.owd.summary(), uploadedRecords: S.uploadedRecords, uploadErrors: S.uploadErrors });
-    await upload(true);
+    record('bye', { reason, owd: S.owd && S.owd.summary(), uploadedRecords: up.uploadedRecords, uploadErrors: up.errors, queuedRecords: up.queue.length });
     S.pc = null;
     pc.close();
   }
-  setStatus('stopped: ' + reason + (S.logDir ? ` · server log ${S.logDir}` : ''));
+  const stopped = 'stopped: ' + reason + (S.logDir ? ` · server log ${S.logDir}` : '');
   $('start').disabled = false;
   for (const id of sessionInputs) $(id).disabled = false;
-}
-
-// ---------------------------------------------------------------------------
-// Upload: batches of records to the server, which appends them to client.jsonl.
-// ---------------------------------------------------------------------------
-async function upload(final) {
-  if (!S.sessionId || !S.pending.length || (S.uploading && !final)) return;
-  S.uploading = true;
-  const recs = S.pending;
-  S.pending = [];
-  const chunks = [];
-  for (let i = 0; i < recs.length; i += 1500) chunks.push(recs.slice(i, i + 1500));
-  for (const chunk of chunks) {
-    const body = JSON.stringify({ records: chunk });
-    try {
-      const res = await fetch(`client-log?session=${S.sessionId}`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body,
-        keepalive: final && body.length < 60000,
-      });
-      if (!res.ok) throw new Error(res.statusText);
-      S.uploadedRecords += chunk.length;
-      S.uploadedBatches++;
-    } catch (err) {
-      S.uploadErrors++;
-      S.pending.unshift(...chunk); // retry next time
-      logEvent('client', 'uploadError', err.message);
-      break;
-    }
-  }
-  S.uploading = false;
+  if (!pc || !up || !S.sessionId) { setStatus(stopped); return; }
+  setStatus(stopped + ' · uploading the rest of the client log…');
+  const done = await up.finish();
+  if (S.up !== up) return; // a new session has started since
+  setStatus(stopped + (done ? '' : ` · ${up.queue.length} client records could not be uploaded`));
 }
 
 // ---------------------------------------------------------------------------
@@ -582,7 +557,7 @@ function onServerMessage(text) {
 function renderTiles() {
   if (!S.showStats) return;
   const dv = S.lastDerived || {}, sv = S.lastServer, v = S.prev && S.prev.video, q = S.qoe || {};
-  const sim = sv && sv.simulcast;
+  const sim = sv && sv.simulcast, up = S.up;
   $('tiles').innerHTML = tilesHTML([
     ['CC target', sv ? sv.cc.targetBitrate / 1000 : null, 'kbps'],
     ...(sim ? [
@@ -606,7 +581,7 @@ function renderTiles() {
     ['frames dropped', v ? v.framesDropped : null, 'total'],
     ['resolution', v ? `${v.frameWidth || '–'}x${v.frameHeight || '–'}` : '–', ''],
     ['server NACKs', sv && sv.rtcp.video ? `${sv.rtcp.video.nackPackets} (${sv.rtcp.video.nackedSeqs} seqs)` : '–', ''],
-    ['uploaded', `${S.uploadedRecords} rec / ${S.uploadedBatches} batches`, S.uploadErrors ? `${S.uploadErrors} errors` : ''],
+    ['uploaded', up ? `${up.uploadedRecords} rec / ${up.uploadedBatches} batches` : '–', up ? [up.queue.length > 500 ? `${up.queue.length} queued` : '', up.errors ? `${up.errors} errors` : ''].filter(Boolean).join(', ') : ''],
   ]);
 }
 

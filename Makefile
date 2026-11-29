@@ -20,8 +20,10 @@ run: server standin
 run-admin: admin
 	./bin/admin $(ARGS)
 
+# The browser's upload logic (web/upload.js) has a Node test; skipped without node.
 test:
 	go test ./...
+	@if command -v node >/dev/null; then node --test web/upload_test.js; else echo "node not found: skipping web/upload_test.js"; fi
 
 clean:
 	rm -rf bin

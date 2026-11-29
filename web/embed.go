@@ -3,5 +3,5 @@ package web
 
 import "embed"
 
-//go:embed index.html app.js owd.js chart.js style.css
+//go:embed index.html app.js owd.js upload.js chart.js style.css
 var FS embed.FS

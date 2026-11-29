@@ -224,9 +224,17 @@ func main() {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": session.ErrNoSession.Error()})
 			return
 		}
+		// The browser gives up on an upload after 15 s and sends it again; do not
+		// keep reading a body that stalled for longer than that.
+		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(30 * time.Second))
 		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<20))
-		if err != nil {
+		var tooLarge *http.MaxBytesError
+		switch {
+		case errors.As(err, &tooLarge):
 			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": err.Error()})
+			return
+		case err != nil:
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
 		n, err := s.AppendClient(body)
