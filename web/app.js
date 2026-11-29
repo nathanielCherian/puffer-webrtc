@@ -306,7 +306,7 @@ async function stop(reason) {
     // One last stats sample, unless getStats does not answer promptly.
     try { await Promise.race([pollStats(), new Promise((resolve) => setTimeout(resolve, 1000))]); } catch { /* ignore */ }
     record('qoe', qoeSummary());
-    record('bye', { reason, owd: S.owd && S.owd.summary(), uploadedRecords: up.uploadedRecords, uploadErrors: up.errors, queuedRecords: up.queue.length });
+    record('bye', { reason, owd: S.owd && S.owd.summary(), uploadedRecords: up.uploadedRecords, uploadErrors: up.errors, queuedRecords: up.queue.length, uploadedRawBytes: up.rawBytes, uploadedBodyBytes: up.sentBytes });
     S.pc = null;
     pc.close();
   }
@@ -315,6 +315,7 @@ async function stop(reason) {
   for (const id of sessionInputs) $(id).disabled = false;
   if (!pc || !up || !S.sessionId) { setStatus(stopped); return; }
   setStatus(stopped + ' · uploading the rest of the client log…');
+  await new Promise((resolve) => setTimeout(resolve, 100)); // let the closing events be recorded
   const done = await up.finish();
   if (S.up !== up) return; // a new session has started since
   setStatus(stopped + (done ? '' : ` · ${up.queue.length} client records could not be uploaded`));

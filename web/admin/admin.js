@@ -246,7 +246,7 @@ function renderOverview(root, S) {
       ? tile('OWD up', owd.beaconsUp.median, 'ms', `p95 ${fmtNum(owd.beaconsUp.p95)} · max ${fmtNum(owd.beaconsUp.max)}`)
       : tile('OWD up', d(owd.pingUp).median, 'ms', owd.pingUp ? `p95 ${fmtNum(owd.pingUp.p95)} · ${owd.pingUp.n} pings` : ''),
     tile('Uplink overhead', up.uploads || up.owdBytes ? (up.uploadKbps || 0) + (up.owdKbps || 0) : null, 'kbps',
-      up.uploads || up.owdBytes ? `log uploads ${fmtNum(up.uploadKbps)} (${up.uploads} × ${fmtNum(d(up.uploadSize).median / 1000)} kB) · OWD ${fmtNum(up.owdKbps)}` : 'not recorded'),
+      up.uploads || up.owdBytes ? `log uploads ${fmtNum(up.uploadKbps)} (${up.uploads} × ${fmtNum(d(up.uploadSize).median / 1000)} kB${up.uploadCompression > 1.05 ? `, gzip ${fmtNum(up.uploadCompression)}×` : ''}) · OWD ${fmtNum(up.owdKbps)}` : 'not recorded'),
     tile('RTT (RR)', d(d(rt.rr).video).rttMs && rt.rr.video.rttMs.median, 'ms', d(d(rt.rr).video).rttMs ? `p95 ${fmtNum(rt.rr.video.rttMs.p95)}` : 'no receiver reports'),
     tile('Startup', q.startupMs, 'ms', q.firstFrameMs ? `first frame ${fmtNum(q.firstFrameMs)} ms, connect ${fmtNum(q.connectMs)} ms` : ''),
     tile('Jitter buffer', qv.jitterBufferDelayMeanMs, 'ms', 'mean per emitted frame'),

@@ -3,19 +3,24 @@
 // node --test web/upload_test.js   (no dependencies; fetch is replaced by a fake server)
 const test = require('node:test');
 const assert = require('node:assert');
+const zlib = require('node:zlib');
 const { Uploader } = require('./upload.js');
 
 // A fake /client-log: stores records by seq like the server, and can be told
 // to never answer (hang), to store but never answer (lostResponse), or to fail.
 function fakeServer() {
-  const srv = { stored: [], maxSeq: 0, requests: 0, mode: 'ok' };
-  globalThis.fetch = (url, { body, signal }) => new Promise((resolve, reject) => {
+  const srv = { stored: [], maxSeq: 0, requests: 0, gzipRequests: 0, bodyBytes: 0, mode: 'ok' };
+  globalThis.fetch = (url, { body, signal, headers }) => new Promise((resolve, reject) => {
     srv.requests++;
+    const gzip = headers['Content-Encoding'] === 'gzip';
+    if (gzip) srv.gzipRequests++;
+    srv.bodyBytes += gzip ? body.byteLength : body.length;
+    const json = gzip ? zlib.gunzipSync(Buffer.from(body)).toString() : body;
     const onAbort = () => reject(signal.reason);
     if (signal.aborted) return onAbort();
     signal.addEventListener('abort', onAbort);
     const store = () => {
-      for (const r of JSON.parse(body).records) {
+      for (const r of JSON.parse(json).records) {
         if (r.seq <= srv.maxSeq) continue;
         srv.maxSeq = r.seq;
         srv.stored.push(r.seq);
@@ -70,7 +75,7 @@ test('finish takes over from a stuck upload and delivers everything once', async
   for (let i = 0; i < 5; i++) up.push(rec(i));
   srv.mode = 'lostResponse'; // server stored 1..5 but the browser never hears back
   up.flush();
-  await new Promise((r) => setTimeout(r, 10));
+  await new Promise((r) => setTimeout(r, 50));
   srv.mode = 'ok';
   up.push(rec(5));
   assert.strictEqual(await up.finish(1000), true);
@@ -104,5 +109,53 @@ test('nothing is sent before the session id is known; 404 stops retrying', async
   up.push(rec(1));
   await up.flush();
   assert.strictEqual(srv.requests, 1);
+  assert.strictEqual(up.queue.length, 0);
+});
+
+test('bodies are gzipped, and plain when compression is off', async () => {
+  let srv = fakeServer();
+  let up = new Uploader();
+  up.setSession('s');
+  for (let i = 0; i < 200; i++) up.push(rec(i));
+  assert.strictEqual(await up.flush(), true);
+  assert.strictEqual(srv.gzipRequests, srv.requests);
+  assert.deepStrictEqual(srv.stored, range(1, 200));
+  assert.strictEqual(up.sentBytes, srv.bodyBytes);
+  assert.ok(up.sentBytes * 3 < up.rawBytes, `gzip ${up.sentBytes} of ${up.rawBytes} bytes`);
+
+  srv = fakeServer();
+  up = new Uploader({ compress: false });
+  up.setSession('s');
+  for (let i = 0; i < 5; i++) up.push(rec(i));
+  assert.strictEqual(await up.flush(), true);
+  assert.strictEqual(srv.gzipRequests, 0);
+  assert.strictEqual(up.sentBytes, up.rawBytes);
+  assert.deepStrictEqual(srv.stored, range(1, 5));
+});
+
+test('a flush sends what was queued when it started, not what arrives meanwhile', async () => {
+  const srv = fakeServer();
+  const up = new Uploader();
+  up.setSession('s');
+  for (let i = 0; i < 5; i++) up.push(rec(i));
+  const flushed = up.flush();
+  up.push(rec(5)); // recorded while the request is in flight
+  assert.strictEqual(await flushed, true);
+  assert.strictEqual(srv.requests, 1);
+  assert.deepStrictEqual(srv.stored, range(1, 5));
+  assert.strictEqual(up.queue.length, 1);
+  assert.strictEqual(await up.flush(), true);
+  assert.deepStrictEqual(srv.stored, range(1, 6));
+});
+
+test('finish also sends what was recorded while it was uploading', async () => {
+  const srv = fakeServer();
+  const up = new Uploader();
+  up.setSession('s');
+  for (let i = 0; i < 5; i++) up.push(rec(i));
+  const finished = up.finish(1000);
+  up.push(rec(5));
+  assert.strictEqual(await finished, true);
+  assert.deepStrictEqual(srv.stored, range(1, 6));
   assert.strictEqual(up.queue.length, 0);
 });

@@ -303,7 +303,7 @@ received), not when the line was written.
 | `encoder.jsonl` | `reconfig`, `frame`, `skipped` | `frame`: `n`, `bytes`, `key`, `forced` (IDR because of PLI/FIR), `encMs`, `writeMs` (WriteSample incl. packetisation), `cfgBps` (encoder target), `ccTarget` (GCC target at that moment), `durMs`, `rtpTs` (the RTP timestamp pion's packetizer gave the frame: joins it to `sent.ts` in `cc.jsonl` and to `frame.rtpTimestamp` in `client.jsonl`). `reconfig`: `ccTarget`, `videoTarget`, `applied`, `previous`. Simulcast sessions: `frame` adds `layer`, `pts`, `hubMs` (`encMs` is 0, `cfgBps` is the layer's nominal bitrate); `reconfig` has `layer` and is written at every switch. |
 | `snapshots.jsonl` | `snapshot` | every `--snapshot-interval`: `cc` (target + GCC internals: loss/delay targets, delay measurement/estimate/threshold, usage, state), `encoder` (windowed output bitrate/fps, encode-time stats, keyframes, cumulative counts), `rtcp` counters per sender with the last RR, `rtp` (pion outbound and remote-inbound stats, RTT), `resends`, `owd` counters, `client` upload counters, `media` position, selected candidate pair, DTLS state; every `--pc-stats-every`th one also has `pcStats` = pion `GetStats()`. Simulcast sessions add `simulcast` (layer, pending, budget, padding, total send, switches, keyframe waits, frames per layer) and `media` is the hub's per-layer status |
 | `owd.jsonl` | `start`, `ping`, `beacon` | server view of the OWD channel: each ping's client send time `t1` and server `t2`/`t3`; each browser beacon (`--owd-up-interval`): `seq`, `tSend` (browser clock), `tRecv` (server clock), `offsetMs` (the browser's clock offset when it sent it), `owdMs` = `tRecv − (tSend + offsetMs)` (client→server; both `null` before the browser's first clock sync), `size` |
-| `client.jsonl` | `clientInfo`, `hello`, `stats`, `statsFull`, `event`, `frame`, `owdBeacon`, `owdPing`, `owdSync`, `qoe`, `bye` | everything the browser recorded. `t` = server receive time, `tClient` = browser `Date.now()` and `perf` = browser `performance.now()` when recorded. `seq` = the browser's record number (1, 2, ...): the browser re-sends a batch it got no answer for within 15 s and the server stores each `seq` once, so a gap in `seq` means records that never arrived. The server adds one `upload` record (`via: "server"`) per upload request: `startMs` (request arrived), `readMs` (time to read the body), `bytes` (body), `headerBytes`, `records` (stored). |
+| `client.jsonl` | `clientInfo`, `hello`, `stats`, `statsFull`, `event`, `frame`, `owdBeacon`, `owdPing`, `owdSync`, `qoe`, `bye` | everything the browser recorded. `t` = server receive time, `tClient` = browser `Date.now()` and `perf` = browser `performance.now()` when recorded. `seq` = the browser's record number (1, 2, ...): the browser re-sends a batch it got no answer for within 15 s and the server stores each `seq` once, so a gap in `seq` means records that never arrived. The server adds one `upload` record (`via: "server"`) per upload request: `startMs` (request arrived), `readMs` (time to read the body), `bytes` (body as sent), `rawBytes` (the JSON it held: the browser gzips uploads, `Content-Encoding: gzip`), `headerBytes`, `records` (stored). |
 
 ### `cc.jsonl`: replaying the congestion controller
 
@@ -434,8 +434,10 @@ and two series that can be switched on in the QoE bitrate plot):
 
 - **Log uploads** (`upLogUploadKbps`): each `upload` record's body and header
   bytes × 1.05 for TCP/IP and TLS framing, spread over the time the server took
-  to read the body. About 260–350 kbps on average at the default settings. With
-  a longer `--upload-interval` the average is the same but arrives in bursts
+  to read the body. The browser gzips each upload (about 7×; the tile shows
+  the ratio), which brings it to roughly 40–60 kbps on average at the default
+  settings; browsers without `CompressionStream` send plain JSON at about
+  260–350 kbps. With a longer `--upload-interval` the average is the same but arrives in bursts
   with a quiet uplink in between; the chart shows where they fall, so they can
   be lined up against the downlink series.
 - **OWD channel** (`upOwdKbps`): every browser beacon and ping received, at

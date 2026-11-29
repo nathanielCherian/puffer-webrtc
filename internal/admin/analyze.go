@@ -800,6 +800,7 @@ func analyze(dir string, info SessionInfo) (*analysis, error) {
 	bFreezes, bFreezeMs, bPauses, bDropped, bNacks, bPlis, bRtxRecv := newBucketer(bw), newBucketer(bw), newBucketer(bw), newBucketer(bw), newBucketer(bw), newBucketer(bw), newBucketer(bw)
 	bRenderStall := newBucketer(bw)
 	uploads, uploadBytes, uploadSizes, bUploadBytes := 0, 0.0, &dist{}, newBucketer(bw)
+	var uploadBodyBytes, uploadRawBytes float64
 	frames := 0
 	var frameFirst, frameLast float64
 	err = scan(dir, "client", func(_ []byte, r *record) bool {
@@ -812,8 +813,11 @@ func analyze(dir string, info SessionInfo) (*analysis, error) {
 				ReadMs      float64 `json:"readMs"`
 				Bytes       float64 `json:"bytes"`
 				HeaderBytes float64 `json:"headerBytes"`
+				RawBytes    float64 `json:"rawBytes"` // the JSON before gzip; absent in older logs
 			}
 			if decode(r.Data, &d) {
+				uploadBodyBytes += d.Bytes
+				uploadRawBytes += math.Max(d.RawBytes, d.Bytes)
 				wire := (d.Bytes + d.HeaderBytes) * tcpOverhead
 				uploads++
 				uploadBytes += wire
@@ -990,6 +994,9 @@ func analyze(dir string, info SessionInfo) (*analysis, error) {
 		S["upOwdKbps"] = bOwdUpBytes.ratePerSec(8.0/1000, rel(maxT))
 	}
 	uplink := map[string]any{"uploads": uploads, "uploadBytes": uploadBytes, "uploadSize": uploadSizes, "owdBytes": owdUpBytes}
+	if uploadBodyBytes > 0 {
+		uplink["uploadRawBytes"], uplink["uploadCompression"] = uploadRawBytes, uploadRawBytes/uploadBodyBytes
+	}
 	if secs := rel(maxT); secs > 0 {
 		uplink["uploadKbps"], uplink["owdKbps"] = uploadBytes*8/1000/secs, owdUpBytes*8/1000/secs
 	}

@@ -241,8 +241,13 @@ func main() {
 			return
 		}
 		read := time.Since(started)
-		n, err := s.AppendClient(body)
-		s.LogUpload(started, read, requestHeaderBytes(r), len(body), n)
+		raw, err := session.DecodeUpload(body, r.Header.Get("Content-Encoding"), 256<<20)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		n, err := s.AppendClient(raw)
+		s.LogUpload(started, read, requestHeaderBytes(r), len(body), len(raw), n)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return

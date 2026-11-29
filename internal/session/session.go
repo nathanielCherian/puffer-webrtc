@@ -3,14 +3,18 @@
 package session
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"math"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -785,11 +789,38 @@ func (s *Session) onClientMessage(data []byte) {
 // LogUpload records one POST /client-log in client.jsonl (kind "upload", via
 // "server"): when the request arrived, how long its body took to read and how
 // big it was, so the uplink load of the measurement itself can be charted.
-func (s *Session) LogUpload(start time.Time, read time.Duration, headerBytes, bodyBytes, stored int) {
+// bodyBytes is the request body as sent, rawBytes the JSON it held (the same
+// unless the browser compressed it).
+func (s *Session) LogUpload(start time.Time, read time.Duration, headerBytes, bodyBytes, rawBytes, stored int) {
 	s.log.Write("client", clientRecord{T: logs.Ms(start.Add(read)), Kind: "upload", Via: "server", Data: mustJSON(map[string]any{
 		"startMs": logs.Ms(start), "readMs": float64(read.Microseconds()) / 1000,
-		"bytes": bodyBytes, "headerBytes": headerBytes, "records": stored,
+		"bytes": bodyBytes, "rawBytes": rawBytes, "headerBytes": headerBytes, "records": stored,
 	})})
+}
+
+// DecodeUpload returns the JSON of a POST /client-log body: the body itself, or
+// what it inflates to when the browser sent it with Content-Encoding: gzip.
+// Inflating stops with an error beyond max bytes.
+func DecodeUpload(body []byte, contentEncoding string, max int64) ([]byte, error) {
+	switch strings.ToLower(strings.TrimSpace(contentEncoding)) {
+	case "", "identity":
+		return body, nil
+	case "gzip":
+	default:
+		return nil, fmt.Errorf("unsupported Content-Encoding %q", contentEncoding)
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(body))
+	if err != nil {
+		return nil, fmt.Errorf("gzip: %w", err)
+	}
+	raw, err := io.ReadAll(io.LimitReader(zr, max+1))
+	if err != nil {
+		return nil, fmt.Errorf("gzip: %w", err)
+	}
+	if int64(len(raw)) > max {
+		return nil, fmt.Errorf("gzip: body inflates to more than %d bytes", max)
+	}
+	return raw, nil
 }
 
 func mustJSON(v any) json.RawMessage {
